@@ -19,7 +19,7 @@ async function requireAuth(req, res, next) {
       role: user.role,
     };
     return next();
-    } catch (error) {
+  } catch (error) {
     console.error("Authentication check failed:", error.message);
     return res.status(500).json({ message: "Unable to verify authentication" });
   }

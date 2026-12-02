@@ -1,5 +1,14 @@
 const mongoose = require("mongoose");
 
+const encryptedKeySchema = new mongoose.Schema(
+  {
+    iv: { type: String, required: true },
+    authTag: { type: String, required: true },
+    ciphertext: { type: String, required: true },
+  },
+  { _id: false },
+);
+
 const userSchema = new mongoose.Schema(
   {
     username: {
@@ -21,6 +30,15 @@ const userSchema = new mongoose.Schema(
       type: String,
       enum: ["user", "admin"],
       default: "user",
+    },
+    publicKey: {
+      type: String,
+      required: true,
+    },
+    encryptedPrivateKey: {
+      type: encryptedKeySchema,
+      required: true,
+      select: false,
     },
   },
   { timestamps: true },

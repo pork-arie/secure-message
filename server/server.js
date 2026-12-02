@@ -1,13 +1,17 @@
 require("dotenv").config();
 
-const User = require("./models/user");
 const express = require("express");
 const mongoose = require("mongoose");
 const helmet = require("helmet");
 const cors = require("cors");
 const session = require("express-session");
 const { MongoStore } = require("connect-mongo");
+
+const User = require("./models/user");
 const authRoutes = require("./route/auth");
+const userRoutes = require("./route/users");
+const messageRoutes = require("./route/messages");
+const adminRoutes = require("./route/admin");
 const dummyPasswordHash = require("./utils/dummyPasswordHash");
 
 const app = express();
@@ -31,7 +35,15 @@ if (!SESSION_SECRET) {
 }
 
 if (!CLIENT_ORIGIN) {
-  console.warn("CLIENT_ORIGIN is missing; browser cross-origin requests are disabled");
+  console.warn(
+    "CLIENT_ORIGIN is missing; browser cross-origin requests are disabled",
+  );
+}
+
+// Behind a hosting proxy (Render, Railway, etc.) so secure cookies and
+// per-IP rate limits work correctly.
+if (process.env.NODE_ENV === "production") {
+  app.set("trust proxy", 1);
 }
 
 app.use(helmet());
@@ -58,10 +70,18 @@ app.use(
   }),
 );
 
-app.use("/api/auth", authRoutes);
-
 app.get("/api/hello", (req, res) => {
   res.status(200).json({ message: "hello server working" });
+});
+
+app.use("/api/auth", authRoutes);
+app.use("/api/users", userRoutes);
+app.use("/api/messages", messageRoutes);
+app.use("/api/admin", adminRoutes);
+
+// 404 first, error handler last
+app.use((req, res) => {
+  res.status(404).json({ message: "Not found" });
 });
 
 app.use((error, req, res, next) => {
@@ -74,7 +94,9 @@ app.use((error, req, res, next) => {
       ? 413
       : error.type === "entity.parse.failed"
         ? 400
-        : Number.isInteger(error.status) && error.status >= 400 && error.status < 500
+        : Number.isInteger(error.status) &&
+            error.status >= 400 &&
+            error.status < 500
           ? error.status
           : 500;
 
@@ -94,11 +116,10 @@ app.use((error, req, res, next) => {
   return res.status(statusCode).json({ message });
 });
 
-async function connection() {
+async function start() {
   try {
-    
     await mongoose.connect(MONGO);
-     await User.init();
+    await User.init();
     await dummyPasswordHash;
     console.log("db connected");
     app.listen(PORT, () => console.log(`running in ${PORT}`));
@@ -108,8 +129,4 @@ async function connection() {
   }
 }
 
-app.use((req, res) => {
-  res.status(404).json({ message: "Not found" });
-});
-
-connection();
+start();

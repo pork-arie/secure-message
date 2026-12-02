@@ -4,12 +4,12 @@ const { rateLimit } = require("express-rate-limit");
 const User = require("../models/user");
 const requireAuth = require("../middleware/requireAuth");
 const dummyPasswordHash = require("../utils/dummyPasswordHash");
+const { generateUserKeyPair } = require("../utils/crypto");
+const { logEvent } = require("../utils/logger");
 
 const router = express.Router();
 
-
 const usernamePattern = /^[a-z0-9_]{3,20}$/;
-
 
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -17,7 +17,18 @@ const loginLimiter = rateLimit({
   skipSuccessfulRequests: true,
   standardHeaders: "draft-8",
   legacyHeaders: false,
-  message: { message: "Too many login attempts. Try again later." },
+  handler: async (req, res, next, options) => {
+    // Log only the first blocked request, so an attacker can't flood the log.
+    if (req.rateLimit && req.rateLimit.used === req.rateLimit.limit + 1) {
+      await logEvent(req, "rate_limited", {
+        username: req.body && req.body.username,
+        details: "login",
+      });
+    }
+    return res
+      .status(options.statusCode)
+      .json({ message: "Too many login attempts. Try again later." });
+  },
 });
 
 const registerLimiter = rateLimit({
@@ -44,12 +55,10 @@ router.post("/register", registerLimiter, async (req, res) => {
 
     const normalizedUsername = username.trim().toLowerCase();
     if (!usernamePattern.test(normalizedUsername)) {
-      return res
-        .status(400)
-        .json({
-          message:
-            "Username must be 3-20 characters and contain only letters, numbers, or underscores",
-        });
+      return res.status(400).json({
+        message:
+          "Username must be 3-20 characters and contain only letters, numbers, or underscores",
+      });
     }
 
     const passwordLength = [...password].length;
@@ -59,10 +68,21 @@ router.post("/register", registerLimiter, async (req, res) => {
         .json({ message: "Password must be 8-128 characters long" });
     }
 
-    const passwordHash = await argon2.hash(password, { type: argon2.argon2id });
+    const [passwordHash, keys] = await Promise.all([
+      argon2.hash(password, { type: argon2.argon2id }),
+      generateUserKeyPair(),
+    ]);
+
     const user = await User.create({
       username: normalizedUsername,
       passwordHash,
+      publicKey: keys.publicKey,
+      encryptedPrivateKey: keys.encryptedPrivateKey,
+    });
+
+    await logEvent(req, "register_success", {
+      userId: user._id,
+      username: user.username,
     });
 
     return res.status(201).json({
@@ -107,7 +127,12 @@ router.post("/login", loginLimiter, async (req, res) => {
     }).select("+passwordHash");
     const hashToVerify = user ? user.passwordHash : await dummyPasswordHash;
     const passwordIsValid = await argon2.verify(hashToVerify, password);
+
     if (!user || !passwordIsValid) {
+      await logEvent(req, "login_failed", {
+        userId: user ? user._id : undefined,
+        username,
+      });
       return res.status(401).json({ message: "Invalid username or password" });
     }
 
@@ -116,6 +141,11 @@ router.post("/login", loginLimiter, async (req, res) => {
     );
 
     req.session.userId = user.id;
+
+    await logEvent(req, "login_success", {
+      userId: user._id,
+      username: user.username,
+    });
 
     return res.status(200).json({
       message: "Login successful",
@@ -141,10 +171,16 @@ router.get("/me", requireAuth, (req, res) => {
 });
 
 router.post("/logout", (req, res) => {
-  req.session.destroy((error) => {
+  const userId = req.session && req.session.userId;
+
+  req.session.destroy(async (error) => {
     if (error) {
       console.error("Logout failed:", error.message);
       return res.status(500).json({ message: "Unable to log out" });
+    }
+
+    if (userId) {
+      await logEvent(req, "logout", { userId });
     }
 
     res.clearCookie("connect.sid", {
